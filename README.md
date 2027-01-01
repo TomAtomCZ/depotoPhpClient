@@ -15,7 +15,7 @@ composer require tomatom/depoto-php-client
 
 ### Přihlašovací údaje
 Kromě uživatelského jména a hesla potřebujete vlastní OAuth `client_id` a `client_secret`. Knihovna žádné výchozí neobsahuje,
-o přidělení pro vaši aplikaci požádejte provozovatele Depota. Bez nich klient vyhodí `\LogicException` ještě před odesláním požadavku.
+o přidělení pro vaši aplikaci požádejte na [dev@depoto.cz](mailto:dev@depoto.cz). Bez nich klient vyhodí `\LogicException` ještě před odesláním požadavku.
 
 `client_secret` ani heslo neukládejte do repozitáře, načítejte je z konfigurace prostředí.
 
@@ -54,7 +54,7 @@ $depoto = $depotoFactory->createClient('username', 'password', 'client_id', 'cli
 
 ### Přechod z verze 1.x na 2.0
 Verze 2.0 odstranila výchozí `client_id` a `client_secret`:
-* `Client`: doplňte `setClientId()` a `setClientSecret()` s vlastními údaji.
+* `Client`: doplňte `setClientId()` a `setClientSecret()` s vlastními údaji (přidělí je [dev@depoto.cz](mailto:dev@depoto.cz)).
 * `ClientFactory::createClient()`: přibyly povinné parametry `$clientId` a `$clientSecret`, a to **před** `$baseUrl`.
   Pokud metodu ve vlastním potomkovi přepisujete, upravte i její signaturu.
 * Bez těchto údajů `query()`, `mutation()`, `batchQuery()`, `batchMutation()` i `authenticate()` vyhodí `\LogicException`, a to i když je v cache platný token.

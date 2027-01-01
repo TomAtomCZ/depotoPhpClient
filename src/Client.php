@@ -117,7 +117,7 @@ class Client
     {
         if($this->clientId === '' || $this->clientSecret === '') {
             throw new \LogicException('Depoto OAuth client_id and client_secret are not set. '
-                .'The library has no default ones, request your own from Depoto and pass them to setClientId() and setClientSecret().');
+                .'The library has no default ones, request your own at dev@depoto.cz and pass them to setClientId() and setClientSecret().');
         }
     }
 
