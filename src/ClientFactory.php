@@ -29,12 +29,14 @@ class ClientFactory
         $this->logger = $logger;
     }
 
-    public function createClient(string $username, string $password, $baseUrl = null): Client
+    public function createClient(string $username, string $password, string $clientId, string $clientSecret, $baseUrl = null): Client
     {
         $depotoClient = new Client($this->httpClient, $this->requestFactory, $this->streamFactory, $this->cache, $this->logger);
         $depotoClient
             ->setUsername($username)
-            ->setPassword($password);
+            ->setPassword($password)
+            ->setClientId($clientId)
+            ->setClientSecret($clientSecret);
 
         if($baseUrl != null) {
             $depotoClient->setBaseUrl($baseUrl);

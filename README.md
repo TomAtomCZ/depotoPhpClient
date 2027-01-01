@@ -13,6 +13,12 @@ Doporučujeme instalaci pomocí
 composer require tomatom/depoto-php-client
 ```
 
+### Přihlašovací údaje
+Kromě uživatelského jména a hesla potřebujete vlastní OAuth `client_id` a `client_secret`. Knihovna žádné výchozí neobsahuje,
+o přidělení pro vaši aplikaci požádejte na [dev@depoto.cz](mailto:dev@depoto.cz). Bez nich klient vyhodí `\LogicException` ještě před odesláním požadavku.
+
+`client_secret` ani heslo neukládejte do repozitáře, načítejte je z konfigurace prostředí.
+
 ### Použití
 [Čtěte best practices ve WIKI !!!](https://github.com/TomAtomCZ/depotoPhpClient/wiki):
 
@@ -33,6 +39,8 @@ $logger = new Logger('Depoto', [new StreamHandler('depoto.log', Logger::DEBUG)])
 $depoto = new Client($httpClient, $psr17Factory, $psr17Factory, $cache, $logger);
 $depoto
     ->setBaseUrl('https://server1.depoto.cz') // Pro testování: https://server1.depoto.cz.tomatomstage.cz
+    ->setClientId('client_id')
+    ->setClientSecret('client_secret')
     ->setUsername('username')
     ->setPassword('password');
 ```
@@ -41,8 +49,19 @@ Pokud se z vaší aplikace potřebujete připojovat k různým účtů, možná 
 use Depoto\ClientFactory;
 
 $depotoFactory = new ClientFactory($httpClient, $psr17Factory, $psr17Factory, $cache, $logger);
-$depoto = $depotoFactory->createClient('username', 'password', 'https://server1.depoto.cz');
+$depoto = $depotoFactory->createClient('username', 'password', 'client_id', 'client_secret', 'https://server1.depoto.cz');
 ```
+
+### Přechod z verze 1.x na 2.0
+Verze 2.0 odstranila výchozí `client_id` a `client_secret`:
+* `Client`: doplňte `setClientId()` a `setClientSecret()` s vlastními údaji (přidělí je [dev@depoto.cz](mailto:dev@depoto.cz)).
+* `ClientFactory::createClient()`: přibyly povinné parametry `$clientId` a `$clientSecret`, a to **před** `$baseUrl`.
+  Pokud metodu ve vlastním potomkovi přepisujete, upravte i její signaturu.
+* Bez těchto údajů `query()`, `mutation()`, `batchQuery()`, `batchMutation()` i `authenticate()` vyhodí `\LogicException`, a to i když je v cache platný token.
+  Výjimka není potomkem `Depoto\Exception\Exception`. Obecný `catch (\Exception $e)` v handleru zprávy by ji jen zalogoval a zpráva by se ztratila,
+  údaje proto doplňte ještě před nasazením.
+* Tokeny se v cache ukládají zvlášť pro každé `client_id`. Tokeny uložené verzí 1.x se nepoužijí, klient si po přechodu vyžádá nový.
+
 ### GraphQl
  * Query pro čtení a Mutation pro czápis.
  * Definuji data (stromovou strukturu), která chci vrátit.
