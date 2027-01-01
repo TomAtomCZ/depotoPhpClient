@@ -21,8 +21,8 @@ use Psr\SimpleCache\CacheInterface;
 
 class Client
 {
-    protected string $clientId = '23_47gmzz2fhsw08gs0o480gks0o8c484kgw4sw0k00s0scsgs0cg';
-    protected string $clientSecret = '3jwvev86i30g4w0kckc4ss4gokc48sko4s884wsk0g44wcsg0w';
+    protected string $clientId = '';
+    protected string $clientSecret = '';
     protected string $baseUrl = 'https://server1.depoto.cz.tomatomstage.cz';
     protected string $username;
     protected string $password;
@@ -82,6 +82,9 @@ class Client
         return $this->baseUrl;
     }
 
+    /**
+     * OAuth client_id issued by Depoto for your application. Required together with setClientSecret(), there is no default.
+     */
     public function setClientId(string $clientId): self
     {
         $this->clientId = $clientId;
@@ -102,6 +105,20 @@ class Client
     public function getClientSecret(): string
     {
         return $this->clientSecret;
+    }
+
+    /**
+     * Called before any request is sent and regardless of a cached access token, so that missing credentials
+     * show up right away and not only after the cached token expires.
+     *
+     * @throws \LogicException
+     */
+    protected function assertClientCredentials(): void
+    {
+        if($this->clientId === '' || $this->clientSecret === '') {
+            throw new \LogicException('Depoto OAuth client_id and client_secret are not set. '
+                .'The library has no default ones, request your own from Depoto and pass them to setClientId() and setClientSecret().');
+        }
     }
 
     /**
@@ -172,9 +189,12 @@ class Client
      * @throws AuthenticationException
      * @throws RateLimitException
      * @throws ServerException
+     * @throws \LogicException when client_id or client_secret is not set
      */
     public function call(string $type, string $method, array $arguments, array $body): array
     {
+        $this->assertClientCredentials();
+
         if(!$this->isAuthenticated()) {
             $this->authenticate();
         }
@@ -225,9 +245,12 @@ class Client
      * @throws AuthenticationException
      * @throws RateLimitException
      * @throws ServerException
+     * @throws \LogicException when client_id or client_secret is not set
      */
     public function batchCall(string $type, array $operations, bool $throwOnOperationErrors = false): array
     {
+        $this->assertClientCredentials();
+
         if(!$this->isAuthenticated()) {
             $this->authenticate();
         }
@@ -619,10 +642,13 @@ class Client
      * @throws AuthenticationException
      * @throws RateLimitException
      * @throws ServerException
+     * @throws \LogicException when client_id or client_secret is not set
      * @throws Exception
      */
     public function authenticate($grantType = 'password'): self
     {
+        $this->assertClientCredentials();
+
         $vars = [
             'client_id' => $this->clientId,
             'client_secret' => $this->clientSecret,
@@ -725,9 +751,12 @@ class Client
         return $this->cache->get($this->getOAuthDataCacheKey());
     }
 
+    /**
+     * Includes client_id, a token issued to another OAuth client must not be used (and its refresh_token could not be).
+     */
     protected function getOAuthDataCacheKey(): string
     {
-        return 'depoto-oauth-'.md5($this->username);
+        return 'depoto-oauth-'.md5($this->clientId.'|'.$this->username);
     }
 
     public function isAuthenticated(): bool

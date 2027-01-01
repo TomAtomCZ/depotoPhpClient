@@ -1,12 +1,11 @@
 <?php
 
 use Depoto\Client;
+use Depoto\ClientFactory;
 use Depoto\Exception\AuthenticationException;
 use Depoto\Exception\ErrorException;
 use Depoto\Exception\RateLimitException;
 use Depoto\Exception\ServerException;
-use Monolog\Handler\StreamHandler;
-use Monolog\Logger;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Client\ClientInterface;
@@ -16,28 +15,9 @@ use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Psr\SimpleCache\CacheInterface;
-use Symfony\Component\Cache\Adapter\ApcuAdapter;
-use Symfony\Component\Cache\Psr16Cache;
-use Symfony\Component\HttpClient\Psr18Client;
 
 class ClientTest extends TestCase
 {
-    private function getDepotoClient(): Client
-    {
-        $httpClient = new Psr18Client();
-        $psr17Factory = new Psr17Factory();
-        $cache = new Psr16Cache(new ApcuAdapter('Depoto'));
-        $logger = new Logger('Depoto', [new StreamHandler('depoto.log', Logger::DEBUG)]);
-
-        $depotoClient = new Client($httpClient, $psr17Factory, $psr17Factory, $cache, $logger);
-        $depotoClient
-            ->setBaseUrl('https://server-dev.depoto.cz/app_dev.php')
-            ->setUsername('test@depoto.cz')
-            ->setPassword('besttest');
-
-        return $depotoClient;
-    }
-
     private function getBatchTestClient(RecordingHttpClient $httpClient, InMemoryCache $cache, bool $authenticated = true,
                                         string $clientClass = Client::class, ?LoggerInterface $logger = null): Client
     {
@@ -45,7 +25,7 @@ class ClientTest extends TestCase
         $username = 'unit@example.com';
 
         if($authenticated) {
-            $cache->set('depoto-oauth-'.md5($username), [
+            $cache->set($this->getOAuthCacheKey($username), [
                 'access_token' => 'test-token',
                 'refresh_token' => 'test-refresh-token',
                 'expires_time' => time() + 3600,
@@ -55,59 +35,107 @@ class ClientTest extends TestCase
         $depotoClient = new $clientClass($httpClient, $psr17Factory, $psr17Factory, $cache, $logger ?? new NullLogger());
         $depotoClient
             ->setBaseUrl('https://example.test')
+            ->setClientId('unit-client-id')
+            ->setClientSecret('unit-client-secret')
             ->setUsername($username)
             ->setPassword('unused');
 
         return $depotoClient;
     }
 
+    private function getOAuthCacheKey(string $username, string $clientId = 'unit-client-id'): string
+    {
+        return 'depoto-oauth-'.md5($clientId.'|'.$username);
+    }
+
     public function testFailedAuthentication(): void
     {
-        $this->expectException(AuthenticationException::class);
+        $httpClient = new RecordingHttpClient([
+            $this->createJsonResponse(400, ['error' => 'invalid_grant', 'error_description' => 'Invalid username and password combination']),
+        ]);
+        $client = $this->getBatchTestClient($httpClient, new InMemoryCache(), false);
 
-        $depotoClient = $this->getDepotoClient();
-        $depotoClient
-            ->setUsername('failed@example.cz')
-            ->setPassword('failed test')
-            ->authenticate();
+        try {
+            $client->authenticate();
+            $this->fail('AuthenticationException was not thrown.');
+        }
+        catch(AuthenticationException $e) {
+            $this->assertSame(400, $e->getCode());
+            $this->assertSame(['Invalid username and password combination'], $e->getErrors());
+            $this->assertFalse($client->isAuthenticated());
+        }
     }
 
     public function testSuccessAuthentication(): void
     {
-        $depotoClient = $this->getDepotoClient();
-        $depotoClient->authenticate();
+        $httpClient = new RecordingHttpClient([
+            $this->createJsonResponse(200, ['access_token' => 'new-token', 'refresh_token' => 'new-refresh-token', 'expires_in' => 43200]),
+        ]);
+        $client = $this->getBatchTestClient($httpClient, new InMemoryCache(), false);
+        $this->assertFalse($client->isAuthenticated());
 
-        $this->assertTrue($depotoClient->isAuthenticated());
+        $client->authenticate();
+
+        $this->assertTrue($client->isAuthenticated());
+        $this->assertCount(1, $httpClient->requests);
     }
 
     public function testRefreshTokenAuthentication(): void
     {
-        $depotoClient = $this->getDepotoClient();
-        $depotoClient->authenticate()->authenticate('refresh_token');
+        $httpClient = new RecordingHttpClient([
+            $this->createJsonResponse(200, ['access_token' => 'first-token', 'refresh_token' => 'first-refresh-token', 'expires_in' => 43200]),
+            $this->createJsonResponse(200, ['access_token' => 'second-token', 'refresh_token' => 'second-refresh-token', 'expires_in' => 43200]),
+        ]);
+        $cache = new InMemoryCache();
+        $client = $this->getBatchTestClient($httpClient, $cache, false);
 
-        $this->assertTrue($depotoClient->isAuthenticated());
+        $client->authenticate()->authenticate('refresh_token');
+
+        $this->assertTrue($client->isAuthenticated());
+        $this->assertSame('second-token', $cache->get($this->getOAuthCacheKey($client->getUsername()))['access_token']);
+        $this->assertCount(2, $httpClient->requests);
+        parse_str((string)$httpClient->requests[1]->getBody(), $vars);
+        $this->assertSame([
+            'client_id' => 'unit-client-id',
+            'client_secret' => 'unit-client-secret',
+            'grant_type' => 'refresh_token',
+            'refresh_token' => 'first-refresh-token',
+        ], $vars);
     }
 
     public function testQueryProducts(): void
     {
-        $products = $this->getDepotoClient()->query('products',
+        $httpClient = new RecordingHttpClient([
+            $this->createJsonResponse(200, ['data' => ['products' => ['items' => [['id' => '1', 'name' => 'Product']]]]]),
+        ]);
+
+        $products = $this->getBatchTestClient($httpClient, new InMemoryCache())->query('products',
             ['filters' => ['fulltext' => '']],
             ['items' => ['id', 'name']]);
 
-        $this->assertIsArray($products);
+        $this->assertSame(['items' => [['id' => '1', 'name' => 'Product']]], $products);
+        $this->assertSame('https://example.test/graphql', (string)$httpClient->requests[0]->getUri());
     }
 
     public function testMutationCreateProduct(): void
     {
         $name = 'Test+ěščřžýáíé=';
-        $product = $this->getDepotoClient()->mutation('createProduct',
+        $httpClient = new RecordingHttpClient([
+            // Returns the name exactly as it was sent
+            function(RequestInterface $request): ResponseInterface {
+                $query = json_decode((string)$request->getBody(), true)['query'];
+                $this->assertSame(1, preg_match('/name:\s*"([^"]*)"/', $query, $matches), $query);
+
+                return $this->createJsonResponse(200, ['data' => ['createProduct' => ['data' => ['id' => '1', 'name' => $matches[1]], 'errors' => []]]]);
+            },
+        ]);
+
+        $product = $this->getBatchTestClient($httpClient, new InMemoryCache())->mutation('createProduct',
             ['name' => $name],
             ['data' => ['id', 'name']]);
 
-        $this->assertArrayHasKey('data', $product);
-        $this->assertArrayHasKey('id', $product['data']);
-        $this->assertArrayHasKey('name', $product['data']);
-        $this->assertEquals($name, $product['data']['name']);
+        $this->assertSame(['id' => '1', 'name' => $name], $product['data']);
+        $this->assertStringContainsString(urlencode($name), (string)$httpClient->requests[0]->getBody());
     }
 
     public function testBatchQueryBuildsGraphqlRequestDocument(): void
@@ -179,7 +207,7 @@ class ClientTest extends TestCase
         $client = $this->getBatchTestClient(new RecordingHttpClient([]), $cache);
         $this->assertTrue($client->isAuthenticated());
 
-        $cacheKey = 'depoto-oauth-'.md5($client->getUsername());
+        $cacheKey = $this->getOAuthCacheKey($client->getUsername());
         $cache->set($cacheKey, ['expires_time' => time() + 50] + $cache->get($cacheKey));
         $this->assertFalse($client->isAuthenticated());
 
@@ -199,7 +227,7 @@ class ClientTest extends TestCase
 
         $client->query('products', [], ['items' => ['id']]);
 
-        $cacheKey = 'depoto-oauth-'.md5($client->getUsername());
+        $cacheKey = $this->getOAuthCacheKey($client->getUsername());
         $cache->set($cacheKey, ['expires_time' => time() + 50] + $cache->get($cacheKey));
 
         $client->query('products', [], ['items' => ['id']]);
@@ -364,7 +392,7 @@ class ClientTest extends TestCase
 
     private function setCachedAccessToken(InMemoryCache $cache, Client $client, string $accessToken): void
     {
-        $cacheKey = 'depoto-oauth-'.md5($client->getUsername());
+        $cacheKey = $this->getOAuthCacheKey($client->getUsername());
         $cache->set($cacheKey, ['access_token' => $accessToken, 'expires_time' => time() + 3600] + $cache->get($cacheKey));
     }
 
@@ -1115,7 +1143,7 @@ class ClientTest extends TestCase
         $client
             ->setClientSecret('client-secret-value')
             ->setPassword('password-value');
-        $cache->set('depoto-oauth-'.md5($client->getUsername()), [
+        $cache->set($this->getOAuthCacheKey($client->getUsername()), [
             'access_token' => 'old-access-token',
             'refresh_token' => 'stored-refresh-token',
             'expires_time' => time() - 10,
@@ -1141,6 +1169,106 @@ class ClientTest extends TestCase
         $this->assertStringContainsString('client_secret=***', $serializedLog);
         $this->assertStringContainsString('grant_type='.$grantType, $serializedLog);
         $this->assertStringContainsString('example.test\/oauth\/v2\/token', $serializedLog);
+    }
+
+    public function missingClientCredentialsProvider(): array
+    {
+        $credentials = [
+            'no client_id' => ['', 'unit-client-secret'],
+            'no client_secret' => ['unit-client-id', ''],
+            'neither' => ['', ''],
+        ];
+        $calls = [
+            'authenticate' => function(Client $client) { $client->authenticate(); },
+            'query' => function(Client $client) { $client->query('products', [], ['items' => ['id']]); },
+            'batchQuery' => function(Client $client) { $client->batchQuery(['products' => ['method' => 'products', 'body' => ['items' => ['id']]]]); },
+        ];
+
+        $data = [];
+        foreach($credentials as $credentialsName => [$clientId, $clientSecret]) {
+            foreach($calls as $callName => $call) {
+                $data[$callName.', '.$credentialsName] = [$clientId, $clientSecret, $call];
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * @dataProvider missingClientCredentialsProvider
+     */
+    public function testMissingClientCredentialsThrowBeforeAnyRequest(string $clientId, string $clientSecret, callable $call): void
+    {
+        $httpClient = new RecordingHttpClient([]);
+        // A valid token in cache must not hide the missing credentials
+        $client = $this->getBatchTestClient($httpClient, new InMemoryCache(), true);
+        $client
+            ->setClientId($clientId)
+            ->setClientSecret($clientSecret);
+
+        try {
+            $call($client);
+            $this->fail('LogicException was not thrown.');
+        }
+        catch(\LogicException $e) {
+            $this->assertStringContainsString('client_id and client_secret are not set', $e->getMessage());
+            $this->assertCount(0, $httpClient->requests);
+        }
+    }
+
+    public function testNewClientHasNoDefaultClientCredentials(): void
+    {
+        $psr17Factory = new Psr17Factory();
+        $client = new Client(new RecordingHttpClient([]), $psr17Factory, $psr17Factory, new InMemoryCache(), new NullLogger());
+
+        $this->assertSame('', $client->getClientId());
+        $this->assertSame('', $client->getClientSecret());
+    }
+
+    public function testTokenCachedForAnotherClientIdIsNotUsed(): void
+    {
+        $httpClient = new RecordingHttpClient([
+            $this->createJsonResponse(200, ['access_token' => 'own-token', 'refresh_token' => 'refresh', 'expires_in' => 3600]),
+            $this->createProductsResponse(),
+        ]);
+        $cache = new InMemoryCache();
+        $client = $this->getBatchTestClient($httpClient, $cache);
+        // Key used by 1.x, token issued to the default client_id removed in 2.0
+        $cache->set('depoto-oauth-'.md5($client->getUsername()), [
+            'access_token' => 'token-1x',
+            'refresh_token' => 'refresh-1x',
+            'expires_time' => time() + 3600,
+        ]);
+        $this->assertTrue($client->isAuthenticated());
+
+        $client->setClientId('another-client-id');
+        $this->assertFalse($client->isAuthenticated());
+        $client->query('products', [], ['items' => ['id']]);
+
+        $this->assertCount(2, $httpClient->requests);
+        $this->assertStringContainsString('client_id=another-client-id', (string)$httpClient->requests[0]->getBody());
+        $this->assertSame('Bearer own-token', $httpClient->requests[1]->getHeaderLine('Authorization'));
+    }
+
+    public function testFactoryClientAuthenticatesWithGivenClientCredentials(): void
+    {
+        $psr17Factory = new Psr17Factory();
+        $httpClient = new RecordingHttpClient([
+            $this->createJsonResponse(200, ['access_token' => 'token', 'refresh_token' => 'refresh', 'expires_in' => 3600]),
+        ]);
+        $factory = new ClientFactory($httpClient, $psr17Factory, $psr17Factory, new InMemoryCache(), new NullLogger());
+
+        $factory->createClient('user', 'pass', 'my-client-id', 'my-client-secret', 'https://example.test')->authenticate();
+
+        $this->assertSame('https://example.test/oauth/v2/token', (string)$httpClient->requests[0]->getUri());
+        parse_str((string)$httpClient->requests[0]->getBody(), $vars);
+        $this->assertSame([
+            'client_id' => 'my-client-id',
+            'client_secret' => 'my-client-secret',
+            'grant_type' => 'password',
+            'username' => 'user',
+            'password' => 'pass',
+        ], $vars);
     }
 
     public function testGraphqlErrorIsNotRetried(): void
